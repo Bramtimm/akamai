@@ -1,0 +1,78 @@
+repos:
+  - repo: local
+    hooks:
+      - id: trailing-whitespaces
+        name: Trim trailing whitespaces
+        entry: uv run trailing-whitespace-fixer
+        language: system
+        types: [text]
+  
+      - id: end-of-file-fixer
+        name: Fix end of file
+        entry: uv run end-of-file-fixer
+        language: system
+        types: [text]
+
+      - id: check-added-large-files
+        name: Check added large files
+        entry: uv run check-added-large-files
+        language: system
+
+      - id: mixed-line-ending
+        name: Check mixed line endings
+        entry: uv run mixed-line-ending
+        language: system
+        types: [text]
+        args: [--fix=lf ]
+
+      - id: check-ast
+        name: check python ast
+        entry: uv run check-ast
+        language: system
+        types: [python]
+
+      - id: check-builtin-literals
+        name: Check python builtin literals
+        entry: uv run check-builtin-literals
+        language: system
+        types: [python]
+
+      - id: check-merge-conflict
+        name: Check merge conflict
+        entry: uv run check-merge-conflict
+        language: system
+        types: [text]
+
+      - id: check-toml
+        name: Check TOML files
+        entry: uv run check-toml
+        language: system
+        types: [toml]
+
+      - id: check-yaml
+        name: Check YAML files
+        entry: uv run check-yaml
+        language: system
+        types: [yaml]
+
+      - id: ruff-check
+        name: Check Python code with Ruff
+        entry: uv run ruff-check
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: ruff-format
+        name: Format Python code with Ruff
+        entry: uv run ruff-format
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: type-check
+        name: Type check Python code with Ty
+        entry: uv run ty check
+        language: system
+        types: [python]
+        stages: [ pre-commit, pre-push]
+        pass_filenames: false
