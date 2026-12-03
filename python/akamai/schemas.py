@@ -19,12 +19,26 @@ class Position(BaseModel):
     currency: Currency
 
     @property
-    def market_value(self) -> float:
-        return self.units * self.unit_price
+    def market_value(self) -> dict[Currency, float]:
+        """Calculate the market value of the position."""
+        return {self.currency: self.units * self.unit_price}
 
 
-class PortFolio(BaseModel):
-    """Portfolio containing a list of positions"""
+class Portfolio(BaseModel):
+    """Portfolio containing a list of positions."""
 
     account_id: str
     positions: list[Position]
+
+    @property
+    def total_market_value_per_currency(self) -> dict[Currency, float]:
+        """Calculate the total market value of the portfolio grouped by currency."""
+        market_values: dict[Currency, float] = {}
+        for currency in {position.currency for position in self.positions}:
+            market_values[currency] = sum(
+                position.market_value[currency]
+                for position in self.positions
+                if position.currency == currency
+            )
+
+        return market_values
