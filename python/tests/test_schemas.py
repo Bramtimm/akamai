@@ -1,6 +1,7 @@
-import pytest 
+import pytest
+from akamai.enums import Currency
+from akamai.schemas import Portfolio, Position
 
-from python.akamai.schemas import Position
 
 @pytest.fixture
 def position_fixture():
@@ -11,13 +12,23 @@ def position_fixture():
         "units": 100,
         "unit_price": 10.0,
         "price_as_of": "1670-06-01T00:00:00",
-        "currency": "EUR"
+        "currency": "Euro",
     }
 
     return position_dict
+
 
 def test_position_schema(position_fixture: dict) -> None:
     position = Position(**position_fixture)
 
     assert position.security_id == "VOC"
-    assert position.market_value == 100.0
+    assert position.market_value[Currency.EUR] == 1000.0
+
+
+def test_portfolio_schema(position_fixture: dict) -> None:
+    position = Position(**position_fixture)
+    portfolio = Portfolio(account_id="VOC", positions=[position])
+
+    assert portfolio.account_id == "VOC"
+    assert portfolio.positions[0].security_id == "VOC"
+    assert portfolio.total_market_value_per_currency[Currency.EUR] == 1000.0
