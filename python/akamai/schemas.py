@@ -2,7 +2,7 @@ import datetime
 
 from pydantic import BaseModel, ConfigDict
 
-from python.akamai.enums import Currency, PositionType
+from .enums import Currency, PositionType
 
 
 class Position(BaseModel):
