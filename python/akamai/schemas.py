@@ -1,12 +1,13 @@
-from enum import StrEnum
-
-from pydantic import BaseModel, ConfigDict
 import datetime
 
-from python.akamai.enums import PositionType, Currency
+from pydantic import BaseModel, ConfigDict
+
+from python.akamai.enums import Currency, PositionType
+
 
 class Position(BaseModel):
     """Loosely based on INVOPS OFX"""
+
     model_config = ConfigDict(frozen=True)
 
     security_id: str
@@ -22,7 +23,8 @@ class Position(BaseModel):
         return self.units * self.unit_price
 
 
+class PortFolio(BaseModel):
+    """Portfolio containing a list of positions"""
 
-
-
-
+    account_id: str
+    positions: list[Position]
