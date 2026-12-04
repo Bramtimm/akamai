@@ -57,7 +57,7 @@ repos:
 
       - id: ruff-check
         name: Check Python code with Ruff
-        entry: uv run ruff check
+        entry: uv run ruff check --fix
         language: system
         types: [python]
         pass_filenames: false
