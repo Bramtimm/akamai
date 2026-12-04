@@ -1,5 +1,6 @@
 import datetime
 
+import polars as pl
 from pydantic import BaseModel, ConfigDict
 
 from .enums import Currency, PositionType
@@ -11,6 +12,7 @@ class Position(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     security_id: str
+    symbol: str
     held_in_account: str
     position_type: PositionType
     units: int
@@ -42,3 +44,7 @@ class Portfolio(BaseModel):
             )
 
         return market_values
+
+    def show_positions(self) -> pl.DataFrame:
+        """Returns a polars DataFrame of all positions in the portfolio."""
+        return pl.DataFrame([position.model_dump() for position in self.positions])
