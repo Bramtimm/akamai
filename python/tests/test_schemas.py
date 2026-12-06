@@ -3,7 +3,7 @@ from decimal import Decimal
 import polars as pl
 import pytest
 from akamai.enums import Currency
-from akamai.schemas import Portfolio, Position
+from akamai.models import Portfolio, Position
 from polars.testing import assert_frame_equal
 
 
