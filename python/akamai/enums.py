@@ -6,6 +6,11 @@ class PositionType(StrEnum):
     SHORT = "short"
 
 
+class SecurityType(StrEnum):
+    STOCK = "stock"
+    ETF = "etf"
+
+
 class Currency(StrEnum):
     USD = "US dollar"
     EUR = "Euro"
