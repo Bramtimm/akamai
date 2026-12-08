@@ -4,7 +4,7 @@ from decimal import Decimal
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
-from .enums import Currency, PositionType
+from .enums import Currency, PositionType, SecurityType
 
 
 class CurrencyConversionRate(BaseModel):
@@ -49,6 +49,7 @@ class Position(BaseModel):
 
     security_id: str
     symbol: str
+    security_type: SecurityType
     held_in_account: str
     position_type: PositionType
     units: int

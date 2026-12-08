@@ -17,6 +17,7 @@ def position_fixture():
     position_dict = {
         "security_id": "VOC",
         "symbol": "JPCOEN",
+        "security_type": "stock",
         "held_in_account": "VOC",
         "position_type": "long",
         "units": 100,
