@@ -15,15 +15,20 @@ from polars.testing import assert_frame_equal
 @pytest.fixture
 def position_fixture():
     position_dict = {
-        "security_id": "VOC",
-        "symbol": "JPCOEN",
-        "security_type": "stock",
+        "security": {
+            "ticker": "VOC",
+            "isin": "VOC123",
+            "name": "VOC Company",
+            "type": "stock",
+        },
+        "opened_at": "1670-06-01T00:00:00",
         "held_in_account": "VOC",
         "position_type": "long",
         "units": 100,
         "unit_price": Decimal("10.0"),
         "price_as_of": "1670-06-01T00:00:00",
         "currency": "Euro",
+        "edit": "manual",
     }
 
     return position_dict
@@ -45,7 +50,7 @@ def currency_conversion_rate_fixture() -> CurrencyConversionRate:
 def test_position_schema(position_fixture: dict) -> None:
     position = Position(**position_fixture)
 
-    assert position.security_id == "VOC"
+    assert position.security.ticker == "VOC"
     assert position.market_value[Currency.EUR] == Decimal("1000.0")
 
 
@@ -54,7 +59,7 @@ def test_portfolio_schema(position_fixture: dict) -> None:
     portfolio = Portfolio(account_id="VOC", positions=[position])
 
     assert portfolio.account_id == "VOC"
-    assert portfolio.positions[0].security_id == "VOC"
+    assert portfolio.positions[0].security.ticker == "VOC"
     assert portfolio.total_market_value_per_currency[Currency.EUR] == Decimal("1000.0")
 
 
@@ -63,7 +68,9 @@ def test_show_positions(position_fixture: dict) -> None:
     portfolio = Portfolio(account_id="VOC", positions=[position])
     df = portfolio.show_positions()
 
-    expected_df = pl.DataFrame([Position(**position_fixture).model_dump()])
+    expected_df = pl.DataFrame(
+        [Position(**position_fixture).model_dump(serialize_as_any=True)]
+    ).unnest("security")
     assert_frame_equal(df, expected_df)
 
 
@@ -95,7 +102,9 @@ def test_total_market_value_in_currency(
     position_fixture: dict, currency_conversion_rate_fixture: CurrencyConversionRate
 ) -> None:
     position = Position(**position_fixture)
-    position_dollar = Position(**{**position_fixture, "currency": "US dollar"})
+    position_dollar_data = position_fixture.copy()
+    position_dollar_data["currency"] = Currency.USD
+    position_dollar = Position(**position_dollar_data)
 
     portfolio = Portfolio(account_id="VOC", positions=[position, position_dollar])
     conversion_rates = CurrencyConversionRates(

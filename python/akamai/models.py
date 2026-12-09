@@ -42,20 +42,41 @@ class CurrencyConversionRates(BaseModel):
         )
 
 
+class Security(BaseModel):
+    """Financial Security"""
+
+    ticker: str
+    isin: str
+    name: str | None = None
+
+
+class Stock(Security):
+    """Stock"""
+
+    type: SecurityType = SecurityType.STOCK
+
+
+class ETF(Security):
+    """Exchange-Traded Fund"""
+
+    type: SecurityType = SecurityType.ETF
+
+
 class Position(BaseModel):
     """Loosely based on INVOPS OFX"""
 
     model_config = ConfigDict(frozen=True)
 
-    security_id: str
-    symbol: str
-    security_type: SecurityType
+    security: Security
     held_in_account: str
     position_type: PositionType
     units: int
     unit_price: Decimal
     price_as_of: datetime.datetime
+    opened_at: datetime.datetime
+    closed_at: datetime.datetime | None = None
     currency: Currency
+    edit: str
 
     @property
     def market_value(self) -> dict[Currency, Decimal]:
@@ -104,4 +125,8 @@ class Portfolio(BaseModel):
 
     def show_positions(self) -> pl.DataFrame:
         """Returns a polars DataFrame of all positions in the portfolio."""
-        return pl.DataFrame([position.model_dump() for position in self.positions])
+
+        positions = [
+            position.model_dump(serialize_as_any=True) for position in self.positions
+        ]
+        return pl.DataFrame(positions).unnest("security")
