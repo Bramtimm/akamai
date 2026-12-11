@@ -1,10 +1,11 @@
 import datetime
 from decimal import Decimal
+from typing import Literal
 
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
-from .enums import Currency, PositionType, SecurityType
+from .enums import Currency, DataSource, PositionType, SecurityType, TransactionType
 
 
 class CurrencyConversionRate(BaseModel):
@@ -45,6 +46,8 @@ class CurrencyConversionRates(BaseModel):
 class Security(BaseModel):
     """Financial Security"""
 
+    model_config = ConfigDict(frozen=True)
+
     ticker: str
     isin: str
     name: str | None = None
@@ -62,32 +65,103 @@ class ETF(Security):
     type: SecurityType = SecurityType.ETF
 
 
-class Position(BaseModel):
-    """Loosely based on INVOPS OFX"""
+class Transaction(BaseModel):
+    """Represents a financial transaction.
+
+    For instance, buying or selling a security.
+    """
 
     model_config = ConfigDict(frozen=True)
+
+    id: str
+    security: Security
+    transaction_date: datetime.datetime
+    transaction_type: TransactionType
+    data_source: DataSource
+
+
+class Trade(Transaction):
+    """Represents a trade, which is a specific type of transaction."""
+
+    model_config = ConfigDict(frozen=True)
+
+    transaction_type: Literal[TransactionType.BUY, TransactionType.SELL]
+    units: int
+    unit_price: Decimal
+    currency: Currency
+
+
+class Position(BaseModel):
+    """Loosely based on INVOPS OFX"""
 
     security: Security
     held_in_account: str
     position_type: PositionType
     units: int
     unit_price: Decimal
+    acquisition_cost: Decimal
     price_as_of: datetime.datetime
     opened_at: datetime.datetime
     closed_at: datetime.datetime | None = None
     currency: Currency
-    edit: str
+    data_source: DataSource
+
+    @property
+    def average_acquisition_cost(self) -> Decimal:
+        """Calculate the average acquisition cost per unit."""
+        return self.acquisition_cost / self.units
 
     @property
     def market_value(self) -> dict[Currency, Decimal]:
         """Calculate the market value of the position."""
         return {self.currency: self.units * self.unit_price}
 
+    @property
+    def unrealized_gain_loss(self) -> dict[Currency, Decimal]:
+        """Calculate the unrealized gain or loss of the position."""
+        return {self.currency: (self.units * self.unit_price) - self.acquisition_cost}
+
+    def update_unit_price(self, price: Decimal, as_of: datetime.datetime) -> None:
+        """Update the unit price and the price as of date."""
+        self.unit_price = price
+        self.price_as_of = as_of
+
+    def adjust_position(self, trade: Trade):
+        if trade.transaction_type == TransactionType.BUY:
+            self.units = self.units + trade.units
+            self.acquisition_cost = self.acquisition_cost + (
+                trade.units * trade.unit_price
+            )
+        elif trade.transaction_type == TransactionType.SELL:
+            self.units = self.units - trade.units
+            self.acquisition_cost = self.acquisition_cost - (
+                trade.units * self.average_acquisition_cost
+            )
+
+    @classmethod
+    def from_trade(cls, trade: Trade, account_id: str) -> "Position":
+        return cls(
+            security=trade.security,
+            held_in_account=account_id,
+            position_type=PositionType.LONG
+            if trade.transaction_type == TransactionType.BUY
+            else PositionType.SHORT,
+            units=trade.units,
+            unit_price=trade.unit_price,
+            acquisition_cost=trade.units * trade.unit_price,
+            price_as_of=trade.transaction_date,
+            opened_at=trade.transaction_date,
+            closed_at=None,
+            currency=trade.currency,
+            data_source=trade.data_source,
+        )
+
 
 class Portfolio(BaseModel):
     """Portfolio containing a list of positions."""
 
     account_id: str
+    transaction_ledger: list[Trade]
     positions: list[Position]
 
     @property
@@ -106,6 +180,33 @@ class Portfolio(BaseModel):
 
         return market_values
 
+    def find_position(self, security: Security) -> Position | None:
+        """Find a position by its security identifier."""
+        for position in self.positions:
+            if position.security == security:
+                return position
+        return None
+
+    def add_trade(self, trade: Trade) -> None:
+        """Add a trade to the transaction ledger."""
+
+        position = self.find_position(trade.security)
+
+        if trade.transaction_type == TransactionType.BUY:
+            if position is not None:
+                position.adjust_position(trade)
+            else:
+                self.positions.append(
+                    Position.from_trade(trade, account_id=self.account_id)
+                )
+        elif trade.transaction_type == TransactionType.SELL:
+            if position is not None:
+                position.adjust_position(trade)
+            else:
+                raise ValueError("Cannot sell a security that is not in the portfolio.")
+
+        self.transaction_ledger.append(trade)
+
     def total_market_value_in_currency(
         self, currency: Currency, currency_conversion_rates: CurrencyConversionRates
     ) -> dict[Currency, Decimal]:
@@ -123,6 +224,21 @@ class Portfolio(BaseModel):
 
         return {currency: market_value}
 
+    @property
+    def total_unrealized_gains_per_currency(self) -> dict[Currency, Decimal]:
+        """Calculate the total unrealized gains of the portfolio per currency."""
+
+        unrealized_gains: dict[Currency, Decimal] = {}
+
+        for position in self.positions:
+            gain = position.unrealized_gain_loss
+            if gain is not None:
+                if position.currency not in unrealized_gains:
+                    unrealized_gains[position.currency] = Decimal("0")
+                unrealized_gains[position.currency] += gain[position.currency]
+
+        return unrealized_gains
+
     def show_positions(self) -> pl.DataFrame:
         """Returns a polars DataFrame of all positions in the portfolio."""
 
@@ -130,3 +246,11 @@ class Portfolio(BaseModel):
             position.model_dump(serialize_as_any=True) for position in self.positions
         ]
         return pl.DataFrame(positions).unnest("security")
+
+    def show_transaction_ledger(self) -> pl.DataFrame:
+        """Returns a polars DataFrame of the transaction ledger."""
+
+        transactions = [
+            trade.model_dump(serialize_as_any=True) for trade in self.transaction_ledger
+        ]
+        return pl.DataFrame(transactions).unnest("security")
