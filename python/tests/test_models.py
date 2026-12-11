@@ -1,3 +1,4 @@
+import datetime
 from decimal import Decimal
 
 import polars as pl
@@ -8,30 +9,30 @@ from akamai.models import (
     CurrencyConversionRates,
     Portfolio,
     Position,
+    Trade,
 )
 from polars.testing import assert_frame_equal
 
 
 @pytest.fixture
-def position_fixture():
-    position_dict = {
+def trade_fixture():
+    trade_dict = {
+        "id": "1",
         "security": {
             "ticker": "VOC",
             "isin": "VOC123",
             "name": "VOC Company",
             "type": "stock",
         },
-        "opened_at": "1670-06-01T00:00:00",
-        "held_in_account": "VOC",
-        "position_type": "long",
+        "transaction_date": "1670-06-01T00:00:00",
         "units": 100,
         "unit_price": Decimal("10.0"),
-        "price_as_of": "1670-06-01T00:00:00",
         "currency": "Euro",
-        "edit": "manual",
+        "data_source": "manual",
+        "transaction_type": "buy",
     }
 
-    return position_dict
+    return trade_dict
 
 
 @pytest.fixture
@@ -47,29 +48,35 @@ def currency_conversion_rate_fixture() -> CurrencyConversionRate:
     return CurrencyConversionRate(**currency_conversion_rate_fixture)
 
 
-def test_position_schema(position_fixture: dict) -> None:
-    position = Position(**position_fixture)
+def test_trade_schema(trade_fixture: dict) -> None:
+    trade = Trade(**trade_fixture)
 
-    assert position.security.ticker == "VOC"
-    assert position.market_value[Currency.EUR] == Decimal("1000.0")
+    assert trade.security.ticker == "VOC"
+    assert trade.units == 100
 
 
-def test_portfolio_schema(position_fixture: dict) -> None:
-    position = Position(**position_fixture)
-    portfolio = Portfolio(account_id="VOC", positions=[position])
+def test_portfolio_schema(trade_fixture: dict) -> None:
+    trade = Trade(**trade_fixture)
+    portfolio = Portfolio(account_id="VOC", positions=[], transaction_ledger=[])
+    portfolio.add_trade(trade)
 
     assert portfolio.account_id == "VOC"
     assert portfolio.positions[0].security.ticker == "VOC"
     assert portfolio.total_market_value_per_currency[Currency.EUR] == Decimal("1000.0")
 
 
-def test_show_positions(position_fixture: dict) -> None:
-    position = Position(**position_fixture)
-    portfolio = Portfolio(account_id="VOC", positions=[position])
+def test_show_positions(trade_fixture: dict) -> None:
+    trade = Trade(**trade_fixture)
+    portfolio = Portfolio(account_id="VOC", positions=[], transaction_ledger=[])
+    portfolio.add_trade(trade)
     df = portfolio.show_positions()
 
     expected_df = pl.DataFrame(
-        [Position(**position_fixture).model_dump(serialize_as_any=True)]
+        [
+            Position.from_trade(Trade(**trade_fixture), account_id="VOC").model_dump(
+                serialize_as_any=True
+            )
+        ]
     ).unnest("security")
     assert_frame_equal(df, expected_df)
 
@@ -99,14 +106,16 @@ def test_currency_conversion_rates(
 
 
 def test_total_market_value_in_currency(
-    position_fixture: dict, currency_conversion_rate_fixture: CurrencyConversionRate
+    trade_fixture: dict, currency_conversion_rate_fixture: CurrencyConversionRate
 ) -> None:
-    position = Position(**position_fixture)
-    position_dollar_data = position_fixture.copy()
-    position_dollar_data["currency"] = Currency.USD
-    position_dollar = Position(**position_dollar_data)
+    position = Position.from_trade(Trade(**trade_fixture), account_id="VOC")
+    trade_dollar_data = trade_fixture.copy()
+    trade_dollar_data["currency"] = Currency.USD
+    position_dollar = Position.from_trade(Trade(**trade_dollar_data), account_id="VOC")
 
-    portfolio = Portfolio(account_id="VOC", positions=[position, position_dollar])
+    portfolio = Portfolio(
+        account_id="VOC", positions=[position, position_dollar], transaction_ledger=[]
+    )
     conversion_rates = CurrencyConversionRates(
         conversion_rates=[currency_conversion_rate_fixture]
     )
@@ -115,3 +124,13 @@ def test_total_market_value_in_currency(
         Currency.EUR, currency_conversion_rates=conversion_rates
     )
     assert total_market_value[Currency.EUR] == Decimal("2500.0")
+
+
+def test_update_price(trade_fixture) -> None:
+    position = Position.from_trade(Trade(**trade_fixture), account_id="VOC")
+    new_price = Decimal("15.0")
+    new_date = datetime.datetime(year=2026, month=1, day=1)
+    position.update_unit_price(new_price, new_date)
+
+    assert position.unit_price == new_price
+    assert position.price_as_of == new_date

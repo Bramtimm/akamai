@@ -14,3 +14,12 @@ class SecurityType(StrEnum):
 class Currency(StrEnum):
     USD = "US dollar"
     EUR = "Euro"
+
+
+class TransactionType(StrEnum):
+    BUY = "buy"
+    SELL = "sell"
+
+
+class DataSource(StrEnum):
+    MANUAL = "manual"
