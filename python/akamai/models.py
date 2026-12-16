@@ -5,7 +5,14 @@ from typing import Literal
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
-from .enums import Currency, DataSource, PositionType, SecurityType, TransactionType
+from .enums import (
+    Currency,
+    DataSource,
+    PositionType,
+    PriceType,
+    SecurityType,
+    TransactionType,
+)
 
 
 class CurrencyConversionRate(BaseModel):
@@ -65,6 +72,24 @@ class ETF(Security):
     type: SecurityType = SecurityType.ETF
 
 
+class Price(BaseModel):
+    """Represents the price object"""
+
+    model_config = ConfigDict(frozen=True)
+
+    price: Decimal
+    price_type: PriceType
+    currency: Currency
+    as_of: datetime.datetime
+
+
+class PriceQuote(BaseModel):
+    """Represents a price quote for a security."""
+
+    security: Security
+    price: Price
+
+
 class Transaction(BaseModel):
     """Represents a financial transaction.
 
@@ -98,9 +123,8 @@ class Position(BaseModel):
     held_in_account: str
     position_type: PositionType
     units: int
-    unit_price: Decimal
+    price: Price
     acquisition_cost: Decimal
-    price_as_of: datetime.datetime
     opened_at: datetime.datetime
     closed_at: datetime.datetime | None = None
     currency: Currency
@@ -114,17 +138,26 @@ class Position(BaseModel):
     @property
     def market_value(self) -> dict[Currency, Decimal]:
         """Calculate the market value of the position."""
-        return {self.currency: self.units * self.unit_price}
+        return {self.currency: self.units * self.price.price}
 
     @property
     def unrealized_gain_loss(self) -> dict[Currency, Decimal]:
         """Calculate the unrealized gain or loss of the position."""
-        return {self.currency: (self.units * self.unit_price) - self.acquisition_cost}
+        return {self.currency: (self.units * self.price.price) - self.acquisition_cost}
 
-    def update_unit_price(self, price: Decimal, as_of: datetime.datetime) -> None:
-        """Update the unit price and the price as of date."""
-        self.unit_price = price
-        self.price_as_of = as_of
+    def apply_quote(self, price_quote: PriceQuote):
+        """Apply a new price quote to the position."""
+        if price_quote.security.isin != self.security.isin:
+            raise ValueError(
+                "Price quote does not match the security of this position."
+            )
+        if price_quote.price.currency != self.currency:
+            raise ValueError(
+                "Price quote currency does not match the position currency."
+            )
+        if price_quote.price.as_of < self.price.as_of:
+            return
+        self.price = price_quote.price
 
     def adjust_position(self, trade: Trade):
         if trade.transaction_type == TransactionType.BUY:
@@ -147,9 +180,13 @@ class Position(BaseModel):
             if trade.transaction_type == TransactionType.BUY
             else PositionType.SHORT,
             units=trade.units,
-            unit_price=trade.unit_price,
+            price=Price(
+                price=trade.unit_price,
+                price_type=PriceType.MARKET,
+                currency=trade.currency,
+                as_of=trade.transaction_date,
+            ),
             acquisition_cost=trade.units * trade.unit_price,
-            price_as_of=trade.transaction_date,
             opened_at=trade.transaction_date,
             closed_at=None,
             currency=trade.currency,
@@ -243,9 +280,11 @@ class Portfolio(BaseModel):
         """Returns a polars DataFrame of all positions in the portfolio."""
 
         positions = [
-            position.model_dump(serialize_as_any=True) for position in self.positions
+            position.model_dump(serialize_as_any=True, exclude={"price": {"currency"}})
+            for position in self.positions
         ]
-        return pl.DataFrame(positions).unnest("security")
+        df = pl.DataFrame(positions).unnest("security", "price")
+        return df
 
     def show_transaction_ledger(self) -> pl.DataFrame:
         """Returns a polars DataFrame of the transaction ledger."""
