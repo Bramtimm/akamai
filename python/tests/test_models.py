@@ -11,6 +11,7 @@ from akamai.models import (
     Position,
     Price,
     PriceQuote,
+    Security,
     Trade,
 )
 from polars.testing import assert_frame_equal
@@ -35,6 +36,14 @@ def trade_fixture():
     }
 
     return trade_dict
+
+
+@pytest.fixture
+def portfolio_fixture(trade_fixture: dict) -> Portfolio:
+    trade = Trade(**trade_fixture)
+    portfolio = Portfolio(account_id="VOC", positions=[], transaction_ledger=[])
+    portfolio.add_trade(trade)
+    return portfolio
 
 
 @pytest.fixture
@@ -128,7 +137,7 @@ def test_total_market_value_in_currency(
     assert total_market_value[Currency.EUR] == Decimal("2500.0")
 
 
-def test_update_quote(trade_fixture) -> None:
+def test_apply_quote(trade_fixture) -> None:
     position = Position.from_trade(Trade(**trade_fixture), account_id="VOC")
     new_price = Decimal("15.0")
     new_date = datetime.datetime(year=2026, month=1, day=1)
@@ -146,3 +155,22 @@ def test_update_quote(trade_fixture) -> None:
 
     assert position.price.price == new_price
     assert position.price.as_of == new_date
+
+
+def test_apply_quote_on_wrong_security(portfolio_fixture) -> None:
+
+    with pytest.raises(ValueError):
+        wrong_security = Security(ticker="EIC", isin="EIC123")
+        new_price = Decimal("15.0")
+        new_date = datetime.datetime(year=2026, month=1, day=1)
+        portfolio_fixture.positions[0].apply_quote(
+            PriceQuote(
+                security=wrong_security,
+                price=Price(
+                    price=new_price,
+                    price_type=PriceType.MARKET,
+                    currency=portfolio_fixture.positions[0].currency,
+                    as_of=new_date,
+                ),
+            )
+        )
