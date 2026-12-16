@@ -3,12 +3,15 @@ from decimal import Decimal
 
 import polars as pl
 import pytest
-from akamai.enums import Currency
+from akamai.enums import Currency, PriceType
 from akamai.models import (
     CurrencyConversionRate,
     CurrencyConversionRates,
     Portfolio,
     Position,
+    Price,
+    PriceQuote,
+    Security,
     Trade,
 )
 from polars.testing import assert_frame_equal
@@ -33,6 +36,14 @@ def trade_fixture():
     }
 
     return trade_dict
+
+
+@pytest.fixture
+def portfolio_fixture(trade_fixture: dict) -> Portfolio:
+    trade = Trade(**trade_fixture)
+    portfolio = Portfolio(account_id="VOC", positions=[], transaction_ledger=[])
+    portfolio.add_trade(trade)
+    return portfolio
 
 
 @pytest.fixture
@@ -74,10 +85,10 @@ def test_show_positions(trade_fixture: dict) -> None:
     expected_df = pl.DataFrame(
         [
             Position.from_trade(Trade(**trade_fixture), account_id="VOC").model_dump(
-                serialize_as_any=True
+                serialize_as_any=True, exclude={"price": {"currency"}}
             )
         ]
-    ).unnest("security")
+    ).unnest("security", "price")
     assert_frame_equal(df, expected_df)
 
 
@@ -126,11 +137,40 @@ def test_total_market_value_in_currency(
     assert total_market_value[Currency.EUR] == Decimal("2500.0")
 
 
-def test_update_price(trade_fixture) -> None:
+def test_apply_quote(trade_fixture) -> None:
     position = Position.from_trade(Trade(**trade_fixture), account_id="VOC")
     new_price = Decimal("15.0")
     new_date = datetime.datetime(year=2026, month=1, day=1)
-    position.update_unit_price(new_price, new_date)
+    position.apply_quote(
+        PriceQuote(
+            security=position.security,
+            price=Price(
+                price=new_price,
+                price_type=PriceType.MARKET,
+                currency=position.currency,
+                as_of=new_date,
+            ),
+        )
+    )
 
-    assert position.unit_price == new_price
-    assert position.price_as_of == new_date
+    assert position.price.price == new_price
+    assert position.price.as_of == new_date
+
+
+def test_apply_quote_on_wrong_security(portfolio_fixture) -> None:
+
+    with pytest.raises(ValueError):
+        wrong_security = Security(ticker="EIC", isin="EIC123")
+        new_price = Decimal("15.0")
+        new_date = datetime.datetime(year=2026, month=1, day=1)
+        portfolio_fixture.positions[0].apply_quote(
+            PriceQuote(
+                security=wrong_security,
+                price=Price(
+                    price=new_price,
+                    price_type=PriceType.MARKET,
+                    currency=portfolio_fixture.positions[0].currency,
+                    as_of=new_date,
+                ),
+            )
+        )

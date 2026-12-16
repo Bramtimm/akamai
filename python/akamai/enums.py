@@ -21,5 +21,9 @@ class TransactionType(StrEnum):
     SELL = "sell"
 
 
+class PriceType(StrEnum):
+    MARKET = "market"
+
+
 class DataSource(StrEnum):
     MANUAL = "manual"
