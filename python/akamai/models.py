@@ -1,9 +1,12 @@
 import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
 import polars as pl
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from akamai import schemas
+from akamai.schemas import _from_row, _to_row
 
 from .enums import (
     Currency,
@@ -15,13 +18,23 @@ from .enums import (
 )
 
 
+def _as_utc(value: datetime.datetime) -> datetime.datetime:
+    """Treat naive datetimes as UTC and convert aware ones to UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.UTC)
+    return value.astimezone(datetime.UTC)
+
+
+UTCDatetime = Annotated[datetime.datetime, AfterValidator(_as_utc)]
+
+
 class CurrencyConversionRate(BaseModel):
     """Represents a currency conversion rate."""
 
     from_currency: Currency
     to_currency: Currency
     conversion_rate: Decimal
-    conversion_rate_as_of: datetime.datetime
+    conversion_rate_as_of: UTCDatetime
     exchange: str
 
     def convert_currency(self, amount: Decimal) -> Decimal:
@@ -63,13 +76,18 @@ class Security(BaseModel):
 class Stock(Security):
     """Stock"""
 
-    type: SecurityType = SecurityType.STOCK
+    type: Literal[SecurityType.STOCK] = SecurityType.STOCK
 
 
 class ETF(Security):
     """Exchange-Traded Fund"""
 
-    type: SecurityType = SecurityType.ETF
+    type: Literal[SecurityType.ETF] = SecurityType.ETF
+
+
+# Any concrete security; pydantic picks the child class from the "type" field.
+# Add new Security subclasses here.
+AnySecurity = Annotated[Stock | ETF, Field(discriminator="type")]
 
 
 class Price(BaseModel):
@@ -77,16 +95,16 @@ class Price(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    price: Decimal
+    amount: Decimal
     price_type: PriceType
     currency: Currency
-    as_of: datetime.datetime
+    as_of: UTCDatetime
 
 
 class PriceQuote(BaseModel):
     """Represents a price quote for a security."""
 
-    security: Security
+    security: AnySecurity
     price: Price
 
 
@@ -99,8 +117,8 @@ class Transaction(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: str
-    security: Security
-    transaction_date: datetime.datetime
+    security: AnySecurity
+    transaction_date: UTCDatetime
     transaction_type: TransactionType
     data_source: DataSource
 
@@ -119,14 +137,14 @@ class Trade(Transaction):
 class Position(BaseModel):
     """Loosely based on INVOPS OFX"""
 
-    security: Security
+    security: AnySecurity
     held_in_account: str
     position_type: PositionType
     units: int
     price: Price
     acquisition_cost: Decimal
-    opened_at: datetime.datetime
-    closed_at: datetime.datetime | None = None
+    opened_at: UTCDatetime
+    closed_at: UTCDatetime | None = None
     currency: Currency
     data_source: DataSource
 
@@ -138,12 +156,12 @@ class Position(BaseModel):
     @property
     def market_value(self) -> dict[Currency, Decimal]:
         """Calculate the market value of the position."""
-        return {self.currency: self.units * self.price.price}
+        return {self.currency: self.units * self.price.amount}
 
     @property
     def unrealized_gain_loss(self) -> dict[Currency, Decimal]:
         """Calculate the unrealized gain or loss of the position."""
-        return {self.currency: (self.units * self.price.price) - self.acquisition_cost}
+        return {self.currency: (self.units * self.price.amount) - self.acquisition_cost}
 
     def apply_quote(self, price_quote: PriceQuote):
         """Apply a new price quote to the position."""
@@ -181,7 +199,7 @@ class Position(BaseModel):
             else PositionType.SHORT,
             units=trade.units,
             price=Price(
-                price=trade.unit_price,
+                amount=trade.unit_price,
                 price_type=PriceType.MARKET,
                 currency=trade.currency,
                 as_of=trade.transaction_date,
@@ -194,11 +212,41 @@ class Position(BaseModel):
         )
 
 
+class TransactionLedger(BaseModel):
+    transactions: list[Trade] = []
+
+    @property
+    def transactions_df(self) -> pl.DataFrame:
+        return pl.DataFrame(
+            [
+                _to_row(trade.model_dump(serialize_as_any=True))
+                for trade in self.transactions
+            ],
+            schema=schemas.TRANSACTION_LEDGER_UNNESTED_SCHEMA,
+        )
+
+    def add_transaction(self, trade: Trade) -> None:
+        self.transactions.append(trade)
+
+    def show_transactions(self) -> pl.DataFrame:
+        """Returns a polars DataFrame of the transactions."""
+
+        return self.transactions_df
+
+    def save_parquet(self, file_path: str) -> None:
+        self.transactions_df.write_parquet(file_path)
+
+    @classmethod
+    def from_parquet(cls, file_path: str) -> "TransactionLedger":
+        df = pl.read_parquet(file_path)
+        return cls(transactions=[Trade(**_from_row(row)) for row in df.to_dicts()])
+
+
 class Portfolio(BaseModel):
     """Portfolio containing a list of positions."""
 
     account_id: str
-    transaction_ledger: list[Trade]
+    transaction_ledger: TransactionLedger
     positions: list[Position]
 
     @property
@@ -217,7 +265,7 @@ class Portfolio(BaseModel):
 
         return market_values
 
-    def find_position(self, security: Security) -> Position | None:
+    def find_position(self, security: AnySecurity) -> Position | None:
         """Find a position by its security identifier."""
         for position in self.positions:
             if position.security == security:
@@ -242,7 +290,7 @@ class Portfolio(BaseModel):
             else:
                 raise ValueError("Cannot sell a security that is not in the portfolio.")
 
-        self.transaction_ledger.append(trade)
+        self.transaction_ledger.add_transaction(trade)
 
     def total_market_value_in_currency(
         self, currency: Currency, currency_conversion_rates: CurrencyConversionRates
@@ -279,17 +327,25 @@ class Portfolio(BaseModel):
     def show_positions(self) -> pl.DataFrame:
         """Returns a polars DataFrame of all positions in the portfolio."""
 
-        positions = [
-            position.model_dump(serialize_as_any=True, exclude={"price": {"currency"}})
-            for position in self.positions
-        ]
-        df = pl.DataFrame(positions).unnest("security", "price")
-        return df
+        return pl.DataFrame(
+            [
+                _to_row(position.model_dump(serialize_as_any=True))
+                for position in self.positions
+            ]
+        )
 
-    def show_transaction_ledger(self) -> pl.DataFrame:
-        """Returns a polars DataFrame of the transaction ledger."""
-
-        transactions = [
-            trade.model_dump(serialize_as_any=True) for trade in self.transaction_ledger
-        ]
-        return pl.DataFrame(transactions).unnest("security")
+    @classmethod
+    def from_transaction_ledger(
+        cls, transaction_ledger: TransactionLedger, account_id: str
+    ) -> "Portfolio":
+        """Create a Portfolio instance from a TransactionLedger."""
+        portfolio = cls(
+            account_id=account_id,
+            transaction_ledger=TransactionLedger(transactions=[]),
+            positions=[],
+        )
+        for trade in sorted(
+            transaction_ledger.transactions, key=lambda t: t.transaction_date
+        ):
+            portfolio.add_trade(trade)
+        return portfolio
