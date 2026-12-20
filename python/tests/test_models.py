@@ -1,20 +1,20 @@
 import datetime
 from decimal import Decimal
 
-import polars as pl
 import pytest
 from akamai.enums import Currency, PriceType
 from akamai.models import (
+    ETF,
     CurrencyConversionRate,
     CurrencyConversionRates,
     Portfolio,
     Position,
     Price,
     PriceQuote,
-    Security,
+    Stock,
     Trade,
+    TransactionLedger,
 )
-from polars.testing import assert_frame_equal
 
 
 @pytest.fixture
@@ -41,7 +41,9 @@ def trade_fixture():
 @pytest.fixture
 def portfolio_fixture(trade_fixture: dict) -> Portfolio:
     trade = Trade(**trade_fixture)
-    portfolio = Portfolio(account_id="VOC", positions=[], transaction_ledger=[])
+    portfolio = Portfolio(
+        account_id="VOC", positions=[], transaction_ledger=TransactionLedger()
+    )
     portfolio.add_trade(trade)
     return portfolio
 
@@ -68,7 +70,9 @@ def test_trade_schema(trade_fixture: dict) -> None:
 
 def test_portfolio_schema(trade_fixture: dict) -> None:
     trade = Trade(**trade_fixture)
-    portfolio = Portfolio(account_id="VOC", positions=[], transaction_ledger=[])
+    portfolio = Portfolio(
+        account_id="VOC", positions=[], transaction_ledger=TransactionLedger()
+    )
     portfolio.add_trade(trade)
 
     assert portfolio.account_id == "VOC"
@@ -78,18 +82,17 @@ def test_portfolio_schema(trade_fixture: dict) -> None:
 
 def test_show_positions(trade_fixture: dict) -> None:
     trade = Trade(**trade_fixture)
-    portfolio = Portfolio(account_id="VOC", positions=[], transaction_ledger=[])
+    portfolio = Portfolio(
+        account_id="VOC", positions=[], transaction_ledger=TransactionLedger()
+    )
     portfolio.add_trade(trade)
     df = portfolio.show_positions()
 
-    expected_df = pl.DataFrame(
-        [
-            Position.from_trade(Trade(**trade_fixture), account_id="VOC").model_dump(
-                serialize_as_any=True, exclude={"price": {"currency"}}
-            )
-        ]
-    ).unnest("security", "price")
-    assert_frame_equal(df, expected_df)
+    assert df.height == 1
+    assert df["security.ticker"][0] == "VOC"
+    assert df["security.type"][0] == "stock"
+    assert df["units"][0] == 100
+    assert df["price.amount"][0] == Decimal("10.0")
 
 
 def test_currency_conversion(
@@ -125,7 +128,9 @@ def test_total_market_value_in_currency(
     position_dollar = Position.from_trade(Trade(**trade_dollar_data), account_id="VOC")
 
     portfolio = Portfolio(
-        account_id="VOC", positions=[position, position_dollar], transaction_ledger=[]
+        account_id="VOC",
+        positions=[position, position_dollar],
+        transaction_ledger=TransactionLedger(),
     )
     conversion_rates = CurrencyConversionRates(
         conversion_rates=[currency_conversion_rate_fixture]
@@ -140,12 +145,12 @@ def test_total_market_value_in_currency(
 def test_apply_quote(trade_fixture) -> None:
     position = Position.from_trade(Trade(**trade_fixture), account_id="VOC")
     new_price = Decimal("15.0")
-    new_date = datetime.datetime(year=2026, month=1, day=1)
+    new_date = datetime.datetime(year=2026, month=1, day=1, tzinfo=datetime.UTC)
     position.apply_quote(
         PriceQuote(
             security=position.security,
             price=Price(
-                price=new_price,
+                amount=new_price,
                 price_type=PriceType.MARKET,
                 currency=position.currency,
                 as_of=new_date,
@@ -153,24 +158,56 @@ def test_apply_quote(trade_fixture) -> None:
         )
     )
 
-    assert position.price.price == new_price
+    assert position.price.amount == new_price
     assert position.price.as_of == new_date
 
 
 def test_apply_quote_on_wrong_security(portfolio_fixture) -> None:
 
+    quote = PriceQuote(
+        security=ETF(ticker="EIC", isin="EIC123"),
+        price=Price(
+            amount=Decimal("15.0"),
+            price_type=PriceType.MARKET,
+            currency=portfolio_fixture.positions[0].currency,
+            as_of=datetime.datetime(year=2026, month=1, day=1, tzinfo=datetime.UTC),
+        ),
+    )
+
     with pytest.raises(ValueError):
-        wrong_security = Security(ticker="EIC", isin="EIC123")
-        new_price = Decimal("15.0")
-        new_date = datetime.datetime(year=2026, month=1, day=1)
-        portfolio_fixture.positions[0].apply_quote(
-            PriceQuote(
-                security=wrong_security,
-                price=Price(
-                    price=new_price,
-                    price_type=PriceType.MARKET,
-                    currency=portfolio_fixture.positions[0].currency,
-                    as_of=new_date,
-                ),
-            )
-        )
+        portfolio_fixture.positions[0].apply_quote(quote)
+
+
+def test_show_transactions(portfolio_fixture: Portfolio) -> None:
+    df = portfolio_fixture.transaction_ledger.show_transactions()
+
+    assert df.height == 1
+    assert "security.ticker" in df.columns
+    assert df["security.ticker"][0] == "VOC"
+
+
+def test_ledger_parquet_roundtrip(
+    portfolio_fixture: Portfolio, trade_fixture: dict, tmp_path
+) -> None:
+    etf_trade = trade_fixture | {
+        "id": "2",
+        "security": {"ticker": "EIC", "isin": "EIC123", "type": "etf"},
+    }
+    portfolio_fixture.add_trade(Trade.model_validate(etf_trade))
+    ledger = portfolio_fixture.transaction_ledger
+    file_path = str(tmp_path / "ledger.parquet")
+
+    ledger.save_parquet(file_path)
+
+    loaded = TransactionLedger.from_parquet(file_path)
+    assert loaded == ledger
+    assert [type(t.security) for t in loaded.transactions] == [Stock, ETF]
+
+
+def test_portfolio_from_transaction_ledger(trade_fixture: dict) -> None:
+    ledger = TransactionLedger(transactions=[Trade(**trade_fixture)])
+
+    portfolio = Portfolio.from_transaction_ledger(ledger, account_id="VOC")
+
+    assert portfolio.positions[0].units == 100
+    assert portfolio.transaction_ledger == ledger
