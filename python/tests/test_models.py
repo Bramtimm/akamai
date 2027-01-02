@@ -2,9 +2,10 @@ import datetime
 from decimal import Decimal
 
 import pytest
-from akamai.enums import Currency, PriceType
+from akamai.enums import Currency, DataSource, PriceType, TransactionType
 from akamai.models import (
     ETF,
+    CashTransaction,
     CurrencyConversionRate,
     CurrencyConversionRates,
     Portfolio,
@@ -201,7 +202,10 @@ def test_ledger_parquet_roundtrip(
 
     loaded = TransactionLedger.from_parquet(file_path)
     assert loaded == ledger
-    assert [type(t.security) for t in loaded.transactions] == [Stock, ETF]
+    assert [type(t.security) for t in loaded.transactions if isinstance(t, Trade)] == [
+        Stock,
+        ETF,
+    ]
 
 
 def test_portfolio_from_transaction_ledger(trade_fixture: dict) -> None:
@@ -211,3 +215,19 @@ def test_portfolio_from_transaction_ledger(trade_fixture: dict) -> None:
 
     assert portfolio.positions[0].units == 100
     assert portfolio.transaction_ledger == ledger
+
+
+def test_adding_cash_deposit(portfolio_fixture: Portfolio) -> None:
+    deposit = CashTransaction(
+        id="1",
+        transaction_date=datetime.datetime(
+            year=2026, month=1, day=1, tzinfo=datetime.UTC
+        ),
+        transaction_type=TransactionType.DEPOSIT,
+        data_source=DataSource.MANUAL,
+        currency=Currency.USD,
+        amount=Decimal("1000.0"),
+    )
+    portfolio_fixture.add_cash_transaction(deposit)
+    cash_balances = portfolio_fixture.transaction_ledger.cash_balances()
+    assert cash_balances[Currency.USD] == Decimal("1000.0")

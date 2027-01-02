@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 import polars as pl
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, computed_field
 
 from akamai import schemas
 from akamai.schemas import _from_row, _to_row
@@ -117,10 +117,31 @@ class Transaction(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: str
-    security: AnySecurity
     transaction_date: UTCDatetime
     transaction_type: TransactionType
     data_source: DataSource
+    currency: Currency
+
+    @property
+    def cash_balance_effect(self) -> Decimal:
+        """Calculate the cash balance change for the transaction."""
+        return Decimal(0)
+
+
+class CashTransaction(Transaction):
+    """Represents a cash transaction, which is a specific type of transaction."""
+
+    transaction_type: Literal[TransactionType.DEPOSIT, TransactionType.WITHDRAWAL]
+    amount: Decimal
+
+    @property
+    def cash_balance_effect(self) -> Decimal:
+        """Calculate the cash balance change for the cash transaction."""
+        if self.transaction_type == TransactionType.DEPOSIT:
+            return self.amount
+        elif self.transaction_type == TransactionType.WITHDRAWAL:
+            return -self.amount
+        return Decimal(0)
 
 
 class Trade(Transaction):
@@ -128,10 +149,31 @@ class Trade(Transaction):
 
     model_config = ConfigDict(frozen=True)
 
+    security: AnySecurity
     transaction_type: Literal[TransactionType.BUY, TransactionType.SELL]
     units: int
     unit_price: Decimal
-    currency: Currency
+
+    @computed_field
+    @property
+    def amount(self) -> Decimal:
+        """Calculate the total amount of the trade."""
+        return self.units * self.unit_price
+
+    @property
+    def cash_balance_effect(self) -> Decimal:
+        """Calculate the cash charge for the trade."""
+        if self.transaction_type == TransactionType.BUY:
+            return -(self.units * self.unit_price)
+        elif self.transaction_type == TransactionType.SELL:
+            return self.units * self.unit_price
+        return Decimal(0)
+
+
+# Union type for any transaction, used for type hinting and discriminated unions.
+AnyTransaction = Annotated[
+    CashTransaction | Trade, Field(discriminator="transaction_type")
+]
 
 
 class Position(BaseModel):
@@ -212,8 +254,17 @@ class Position(BaseModel):
         )
 
 
+class CashPosition(BaseModel):
+    """Represents a cash position in the portfolio."""
+
+    model_config = ConfigDict(frozen=True)
+    account_id: str
+    currency: Currency
+    amount: Decimal
+
+
 class TransactionLedger(BaseModel):
-    transactions: list[Trade] = []
+    transactions: list[AnyTransaction] = []
 
     @property
     def transactions_df(self) -> pl.DataFrame:
@@ -225,8 +276,15 @@ class TransactionLedger(BaseModel):
             schema=schemas.TRANSACTION_LEDGER_UNNESTED_SCHEMA,
         )
 
-    def add_transaction(self, trade: Trade) -> None:
-        self.transactions.append(trade)
+    def cash_balances(self) -> dict[Currency, Decimal]:
+        balances: dict[Currency, Decimal] = {}
+        for transaction in self.transactions:
+            balances.setdefault(transaction.currency, Decimal("0"))
+            balances[transaction.currency] += transaction.cash_balance_effect
+        return balances
+
+    def add_transaction(self, transaction: AnyTransaction) -> None:
+        self.transactions.append(transaction)
 
     def show_transactions(self) -> pl.DataFrame:
         """Returns a polars DataFrame of the transactions."""
@@ -239,7 +297,10 @@ class TransactionLedger(BaseModel):
     @classmethod
     def from_parquet(cls, file_path: str) -> "TransactionLedger":
         df = pl.read_parquet(file_path)
-        return cls(transactions=[Trade(**_from_row(row)) for row in df.to_dicts()])
+
+        return cls.model_validate(
+            {"transactions": [_from_row(row) for row in df.to_dicts()]}
+        )
 
 
 class Portfolio(BaseModel):
@@ -248,6 +309,15 @@ class Portfolio(BaseModel):
     account_id: str
     transaction_ledger: TransactionLedger
     positions: list[Position]
+
+    @property
+    def cash_positions(self) -> list[CashPosition]:
+        """Return the list of cash positions in currency in the portfolio."""
+
+        return [
+            CashPosition(account_id=self.account_id, currency=currency, amount=amount)
+            for currency, amount in self.transaction_ledger.cash_balances().items()
+        ]
 
     @property
     def total_market_value_per_currency(self) -> dict[Currency, Decimal]:
@@ -271,6 +341,11 @@ class Portfolio(BaseModel):
             if position.security == security:
                 return position
         return None
+
+    def add_cash_transaction(self, cash_transaction: CashTransaction) -> None:
+        """Add a cash transaction to the transaction ledger."""
+
+        self.transaction_ledger.add_transaction(cash_transaction)
 
     def add_trade(self, trade: Trade) -> None:
         """Add a trade to the transaction ledger."""
@@ -344,8 +419,12 @@ class Portfolio(BaseModel):
             transaction_ledger=TransactionLedger(transactions=[]),
             positions=[],
         )
-        for trade in sorted(
+        for transaction in sorted(
             transaction_ledger.transactions, key=lambda t: t.transaction_date
         ):
-            portfolio.add_trade(trade)
+            if isinstance(transaction, Trade):
+                portfolio.add_trade(transaction)
+            elif isinstance(transaction, CashTransaction):
+                portfolio.add_cash_transaction(transaction)
+
         return portfolio

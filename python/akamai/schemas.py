@@ -16,6 +16,7 @@ TRANSACTION_LEDGER_UNNESTED_SCHEMA = pl.Schema(
         "units": pl.Int64,
         "unit_price": pl.Decimal(38, 10),
         "currency": pl.String,
+        "amount": pl.Decimal(38, 10),
     }
 )
 
