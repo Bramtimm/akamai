@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 import polars as pl
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, computed_field
 
 from akamai import schemas
 from akamai.schemas import _from_row, _to_row
@@ -121,7 +121,6 @@ class Transaction(BaseModel):
     transaction_type: TransactionType
     data_source: DataSource
     currency: Currency
-    amount: Decimal
 
     @property
     def cash_balance_effect(self) -> Decimal:
@@ -133,6 +132,7 @@ class CashTransaction(Transaction):
     """Represents a cash transaction, which is a specific type of transaction."""
 
     transaction_type: Literal[TransactionType.DEPOSIT, TransactionType.WITHDRAWAL]
+    amount: Decimal
 
     @property
     def cash_balance_effect(self) -> Decimal:
@@ -142,6 +142,7 @@ class CashTransaction(Transaction):
         elif self.transaction_type == TransactionType.WITHDRAWAL:
             return -self.amount
         return Decimal(0)
+
 
 class Trade(Transaction):
     """Represents a trade, which is a specific type of transaction."""
@@ -153,6 +154,7 @@ class Trade(Transaction):
     units: int
     unit_price: Decimal
 
+    @computed_field
     @property
     def amount(self) -> Decimal:
         """Calculate the total amount of the trade."""
@@ -167,8 +169,12 @@ class Trade(Transaction):
             return self.units * self.unit_price
         return Decimal(0)
 
+
 # Union type for any transaction, used for type hinting and discriminated unions.
-AnyTransaction = Annotated[CashTransaction | Trade, Field(discriminator="transaction_type")]
+AnyTransaction = Annotated[
+    CashTransaction | Trade, Field(discriminator="transaction_type")
+]
+
 
 class Position(BaseModel):
     """Loosely based on INVOPS OFX"""
@@ -305,10 +311,10 @@ class Portfolio(BaseModel):
     def cash_positions(self) -> list[CashPosition]:
         """Return the list of cash positions in currency in the portfolio."""
 
-        return [CashPosition(account_id=self.account_id,
-                             currency=currency,
-                             amount=amount)
-                for currency, amount in self.transaction_ledger.cash_balances().items()]
+        return [
+            CashPosition(account_id=self.account_id, currency=currency, amount=amount)
+            for currency, amount in self.transaction_ledger.cash_balances().items()
+        ]
 
     @property
     def total_market_value_per_currency(self) -> dict[Currency, Decimal]:
@@ -415,7 +421,7 @@ class Portfolio(BaseModel):
         ):
             if isinstance(transaction, Trade):
                 portfolio.add_trade(transaction)
-            else if isinstance(transaction, CashTransaction):
+            elif isinstance(transaction, CashTransaction):
                 portfolio.add_cash_transaction(transaction)
 
         return portfolio
