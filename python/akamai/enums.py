@@ -20,6 +20,8 @@ class Currency(StrEnum):
 class TransactionType(StrEnum):
     BUY = "buy"
     SELL = "sell"
+    DEPOSIT = "deposit"
+    WITHDRAWAL = "withdrawal"
 
 
 class PriceType(StrEnum):
