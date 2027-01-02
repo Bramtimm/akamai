@@ -14,6 +14,7 @@ class SecurityType(StrEnum):
 class Currency(StrEnum):
     USD = "US dollar"
     EUR = "Euro"
+    GBX = "British Penny Sterling"
 
 
 class TransactionType(StrEnum):
