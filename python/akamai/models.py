@@ -297,7 +297,10 @@ class TransactionLedger(BaseModel):
     @classmethod
     def from_parquet(cls, file_path: str) -> "TransactionLedger":
         df = pl.read_parquet(file_path)
-        return cls(transactions=[_from_row(row) for row in df.to_dicts()])
+
+        return cls.model_validate(
+            {"transactions": [_from_row(row) for row in df.to_dicts()]}
+        )
 
 
 class Portfolio(BaseModel):
